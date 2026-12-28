@@ -69,13 +69,13 @@ class BottleStockCard extends HTMLElement {
         show_empty: 'Show beers with no bottles left',
         sort: 'Order',
         columns: 'Columns (0 = automatic)',
-        aspect_ratio: 'Shape (width:height)',
+        aspect_ratio: 'Shape when not sized by the dashboard',
         height: 'Fixed height',
       })[schema.name],
       computeHelper: (schema) => ({
         low_stock: 'The count turns amber at or below this many bottles.',
-        aspect_ratio: 'The card keeps this shape at any width, like a screen. 3:2 suits a 480×320 display; use 4:3 for 320×240.',
-        height: 'Any CSS height, e.g. 100dvh to fill a kiosk screen. Overrides the shape when set.',
+        aspect_ratio: 'Only used where the dashboard does not size the card (masonry view, or rows set to auto).',
+        height: 'Any CSS height, e.g. 100dvh. Overrides the dashboard size. Usually leave empty.',
       })[schema.name],
     };
   }
@@ -91,13 +91,7 @@ class BottleStockCard extends HTMLElement {
     merged.height = typeof merged.height === 'string' ? merged.height.trim() : '';
     merged.aspect_ratio = _parseRatio(merged.aspect_ratio) ? String(merged.aspect_ratio) : DEFAULT_ASPECT_RATIO;
     this._config = merged;
-    if (merged.height) {
-      this._card.style.height = merged.height;
-      this._card.style.aspectRatio = 'auto';
-    } else {
-      this._card.style.height = '';
-      this._card.style.aspectRatio = String(_parseRatio(merged.aspect_ratio));
-    }
+    this._applySize();
     this._update(true);
   }
 
@@ -106,13 +100,44 @@ class BottleStockCard extends HTMLElement {
     this._update(false);
   }
 
+  // Home Assistant sets this: "grid" in a sections view, "panel" in a panel view.
+  set layout(value) {
+    this._layoutMode = value;
+    this._applySize();
+  }
+
+  get layout() {
+    return this._layoutMode;
+  }
+
   getCardSize() {
-    return 6;
+    return 4;
   }
 
   getGridOptions() {
-    // No fixed rows: in a sections view the card's own shape sets its height.
-    return { columns: 'full' };
+    return { columns: 'full', rows: 4, min_columns: 3, min_rows: 2 };
+  }
+
+  // Fill the space Home Assistant gives the card. Only where it gives none
+  // (masonry view, or rows set to auto) keep a display-like shape instead.
+  _applySize() {
+    const config = this._config;
+    const style = this._card.style;
+    const rows = config.grid_options && config.grid_options.rows;
+    const sized = this._layoutMode === 'panel'
+      || (this._layoutMode === 'grid' && rows !== 'auto');
+    // The host must stretch too: HA puts it straight into a fixed-height cell.
+    this.style.height = !config.height && sized ? '100%' : '';
+    if (config.height) {
+      style.height = config.height;
+      style.aspectRatio = 'auto';
+    } else if (sized) {
+      style.height = '100%';
+      style.aspectRatio = 'auto';
+    } else {
+      style.height = '';
+      style.aspectRatio = String(_parseRatio(config.aspect_ratio));
+    }
   }
 
   connectedCallback() {

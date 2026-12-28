@@ -47,25 +47,20 @@ and a short last row stretches to fill the width.
 | `show_empty` | `true` | Show beers with 0 bottles left (dimmed). |
 | `sort` | `batch` | `batch`, `name` or `stock` (most first). |
 | `columns` | `0` | Fixed column count; `0` picks automatically. |
-| `aspect_ratio` | `3:2` | The card keeps this shape at any width, like a screen. Use `4:3` for a 320×240 display. |
-| `height` | none | Any CSS height, such as `100dvh`. Overrides `aspect_ratio`. |
+| `aspect_ratio` | `3:2` | Shape used only where the dashboard doesn't size the card (masonry view, or rows set to auto). |
+| `height` | none | Any CSS height, such as `100dvh`. Overrides the dashboard's size. |
 
-### On a small display
+### Size
 
-The card is 3:2 by default, the shape of a 480×320 display, so 8 beers lay out
-4 × 2 at any card width. For a 320×240 screen, set `aspect_ratio: "4:3"`.
+The card uses Home Assistant's normal card sizing. In a sections view it
+fills its grid cell, which starts full width and 4 rows tall; resize it in
+the dashboard editor like any other card. In a panel view it fills the panel.
+The tiles lay out to fit, so 8 beers in a wide, short cell come out 4 × 2.
 
-To fill a kiosk screen exactly, put the card alone in a **Panel** view and set
-a height instead:
+Only a masonry view (or rows set to *auto*) leaves the height to the card.
+There it keeps the `aspect_ratio` shape, 3:2 by default.
 
-```yaml
-views:
-  - title: Bottles
-    type: panel
-    cards:
-      - type: custom:bottle-stock-card
-        height: 100dvh
-```
+For a kiosk screen, put the card alone in a **Panel** view.
 
 ## Actions
 
