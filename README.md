@@ -12,10 +12,13 @@ and doesn't change it.
 - The integration watches Grainfather's **Batch Number** sensors (the ones with
   `grainfather_entity_type: brew_session`).
 - When a brew session moves to **Conditioning** or **Serving** (the beer is in
-  bottles), it adds a beer with its own device and a `number.<beer>_bottles`
-  entity, starting at 40 bottles. You can change
-  the starting count under **Settings > Devices & services > Bottle Stock >
-  Configure**.
+  bottles), it adds a beer with its own device and a count per bottle size:
+  `number.<beer>_500_ml_bottles` and `number.<beer>_330_ml_bottles`. The main
+  size (500 ml unless you change it) starts at 40 bottles and the other at 0.
+  Change the main size and starting count under **Settings > Devices &
+  services > Bottle Stock > Configure**.
+- A beer bottled in both sizes just needs its other count set: hold its tile,
+  switch to that size and set the count.
 - Beers already conditioning or on serve when you install it are picked up
   straight away.
 - When a beer moves on (for example to Completed), it comes off the card but
@@ -27,10 +30,15 @@ Counts are stored by the integration, so they survive restarts.
 
 ### Empties
 
-`number.bottle_stock_total_bottles` holds how many bottles you own. Empties
-are the total minus the full bottles of the beers on the card (conditioning
-and serving). The entity's `full_bottles` and `empty_bottles` attributes keep
-these figures for automations. The total starts at 0 (not set).
+`number.bottle_stock_total_500_ml_bottles` and
+`number.bottle_stock_total_330_ml_bottles` hold how many bottles of each size
+you own. Empties are the total minus the full bottles of that size on the
+card (conditioning and serving beers). Each entity's `full_bottles` and
+`empty_bottles` attributes keep these figures for automations. Totals start at
+0 (not set).
+
+Upgrading from 0.3 or earlier, each count becomes the main size's count and
+keeps its entity ID (`number.<beer>_bottles`, `number.bottle_stock_total_bottles`).
 
 ## Card
 
@@ -41,20 +49,27 @@ type: custom:bottle-stock-card
 The integration loads the card for you, so you don't need to add a resource.
 
 Each tile shows the beer name with its ABV in brackets, in the beer's bottle
-cap color, and the bottles left. Set the cap color with the brew session's
+cap color, and the bottles left with their size. A beer with bottles left in
+both sizes shows both counts side by side. Set the cap color with the brew session's
 **Cap color** select in the Grainfather integration; without one the name is
 white. Conditioning beers have a dashed outline.
 
 - **Tap** a tile to take a bottle. The tile flashes green. A tile at 0 flashes
   red and stays at 0.
-- **Hold** a tile for the menu:
+  - If the beer has bottles left in both sizes, the tap brings up two large
+    buttons, **500 ml** and **330 ml**: tap the one you took. Tap elsewhere to
+    cancel; the picker also closes by itself after 5 seconds.
+  - A beer with only one size left takes from it straight away.
+- **Hold** a tile for the menu. Its **500 ml / 330 ml** switch picks the size
+  the rest of the menu works on; it starts on the size you last took.
   - **Add one back**, for a mistap.
   - **− / +** and **Set to N**, to set the count. Hold − or + to step quickly.
-  - **Full**, to reset to the starting count.
-- The last tile, **Empties**, shows empty bottles over the total, such as
-  `27/140`. It updates as you tap. **Tap** it to set the total number of
-  bottles you own, with − / + and ±10. It turns red if the full bottles add up
-  to more than the total. Until you set a total it shows `–`.
+  - **Full**, to reset the main size to the starting count.
+- The last tile, **Empties**, shows empty bottles over the total for each
+  size, such as `27/140 500 ml` and `8/24 330 ml`. It updates as you tap. A
+  size you neither own nor have bottled is left off. **Tap** it to set the
+  totals, with a size switch, − / + and ±10. A line turns red if the full
+  bottles add up to more than the total. Until you set a total it shows `–`.
 
 The grid picks the column count that gives the biggest tiles for the screen,
 and a short last row stretches to fill the width.
@@ -85,23 +100,22 @@ For a kiosk screen, put the card alone in a **Panel** view.
 
 - `bottle_stock.adjust` adds or removes bottles: `amount: -1` takes one. The
   count never goes below 0.
-- `number.set_value` sets the count, or the total on
-  `number.bottle_stock_total_bottles`.
+- `number.set_value` sets a count, or a total.
 
 ```yaml
 action: bottle_stock.adjust
 target:
-  entity_id: number.pale_ale_bottles
+  entity_id: number.pale_ale_500_ml_bottles
 data:
   amount: -6
 ```
 
 ## Entity attributes
 
-Each `number.*_bottles` entity has `beer_name`, `abv`, `cap_color`,
+Each beer count entity has `size` (`500` or `330`), `main_size`, `beer_name`, `abv`, `cap_color`,
 `cap_color_hex`, `batch_number`, `brew_session_id`, `status` (the last
 Grainfather status), `active` (conditioning or serving), `serving`,
-`source_entity_id` and `default_stock`. The ABV comes from Grainfather's ABV
+`source_entity_id` and `default_stock` (0 for the non-main size). The ABV comes from Grainfather's ABV
 sensor and the cap color from its Batch Number sensor.
 
 ## Installation

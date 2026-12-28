@@ -6,13 +6,16 @@ from hashlib import sha256
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     CARD_FILENAME,
     CARD_URL_BASE,
     CONF_DEFAULT_STOCK,
+    CONF_MAIN_SIZE,
+    DEFAULT_MAIN_SIZE,
     DEFAULT_STOCK,
     DOMAIN,
     PLATFORMS,
@@ -31,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BottleStockConfigEntry) 
             CONF_DEFAULT_STOCK, entry.data.get(CONF_DEFAULT_STOCK, DEFAULT_STOCK)
         )
     )
-    manager = BottleStockManager(hass, default_stock)
+    manager = BottleStockManager(hass, default_stock, _main_size(entry))
     await manager.async_load()
     entry.runtime_data = manager
 
@@ -41,6 +44,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: BottleStockConfigEntry) 
     manager.async_start()
     entry.async_on_unload(manager.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    return True
+
+
+def _main_size(entry: ConfigEntry) -> str:
+    return str(
+        entry.options.get(
+            CONF_MAIN_SIZE, entry.data.get(CONF_MAIN_SIZE, DEFAULT_MAIN_SIZE)
+        )
+    )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """1.1 -> 1.2: counts became per size; existing ones are the main size."""
+    if entry.version > 1:
+        return False
+    if entry.minor_version < 2:
+        main = _main_size(entry)
+
+        @callback
+        def _add_size(reg_entry: er.RegistryEntry) -> dict[str, str] | None:
+            unique_id = reg_entry.unique_id
+            if unique_id == "total_bottles" or unique_id.startswith("beer_"):
+                # The entity ID is kept, so dashboards and automations still work.
+                return {"new_unique_id": f"{unique_id}_{main}"}
+            return None
+
+        await er.async_migrate_entries(hass, entry.entry_id, _add_size)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
 

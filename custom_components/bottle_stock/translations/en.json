@@ -6,12 +6,14 @@
     "step": {
       "user": {
         "title": "Bottle Stock",
-        "description": "Counts the bottles left of each Grainfather beer. A beer is added when its brew session moves to Serving.",
+        "description": "Counts the bottles left of each Grainfather beer, in 500 ml and 330 ml. A beer is added when its brew session moves to Conditioning or Serving.",
         "data": {
-          "default_stock": "Bottles per new beer"
+          "default_stock": "Bottles per new beer",
+          "main_size": "Main bottle size"
         },
         "data_description": {
-          "default_stock": "Starting bottle count when a beer moves to Serving."
+          "default_stock": "Starting bottle count of the main size when a beer is bottled.",
+          "main_size": "New beers start in this size. Add the other size from a tile's hold menu."
         }
       }
     }
@@ -21,10 +23,12 @@
       "init": {
         "title": "Bottle Stock",
         "data": {
-          "default_stock": "Bottles per new beer"
+          "default_stock": "Bottles per new beer",
+          "main_size": "Main bottle size"
         },
         "data_description": {
-          "default_stock": "Starting bottle count when a beer moves to Serving. Beers already tracked keep their count."
+          "default_stock": "Starting bottle count of the main size when a beer is bottled. Beers already tracked keep their count.",
+          "main_size": "New beers start in this size. Add the other size from a tile's hold menu."
         }
       }
     }
@@ -32,7 +36,7 @@
   "entity": {
     "number": {
       "bottles": {
-        "name": "Bottles"
+        "name": "{size} ml bottles"
       }
     }
   },

@@ -1,4 +1,4 @@
-"""Bottle count number entities: one per beer, plus the total you own."""
+"""Bottle count number entities: one per beer and size, plus a total per size."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from .const import (
     SIGNAL_BEER_ADDED,
     SIGNAL_BEER_UPDATED,
     SIGNAL_TOTAL_UPDATED,
+    SIZES,
 )
 from .manager import Beer, BottleStockManager
 
@@ -36,14 +37,18 @@ async def async_setup_entry(
     manager = entry.runtime_data
     async_add_entities(
         [
-            BottleStockTotalNumber(manager),
-            *(BottleStockNumber(manager, beer) for beer in manager.beers.values()),
+            *(BottleStockTotalNumber(manager, size) for size in SIZES),
+            *(
+                BottleStockNumber(manager, beer, size)
+                for beer in manager.beers.values()
+                for size in SIZES
+            ),
         ]
     )
 
     @callback
     def _beer_added(beer: Beer) -> None:
-        async_add_entities([BottleStockNumber(manager, beer)])
+        async_add_entities([BottleStockNumber(manager, beer, size) for size in SIZES])
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_BEER_ADDED, _beer_added)
@@ -62,7 +67,7 @@ async def async_setup_entry(
 
 
 class BottleStockNumber(NumberEntity):
-    """Bottles left of one beer."""
+    """Bottles left of one beer in one size."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "bottles"
@@ -73,10 +78,12 @@ class BottleStockNumber(NumberEntity):
     _attr_native_step = 1
     _attr_icon = "mdi:bottle-wine"
 
-    def __init__(self, manager: BottleStockManager, beer: Beer) -> None:
+    def __init__(self, manager: BottleStockManager, beer: Beer, size: str) -> None:
         self._manager = manager
         self._key = beer.key
-        self._attr_unique_id = f"beer_{beer.key}"
+        self._size = size
+        self._attr_unique_id = f"beer_{beer.key}_{size}"
+        self._attr_translation_placeholders = {"size": size}
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, beer.key)},
             name=beer.name,
@@ -96,15 +103,18 @@ class BottleStockNumber(NumberEntity):
     @property
     def native_value(self) -> float | None:
         beer = self._beer
-        return beer.stock if beer else None
+        return beer.stocks.get(self._size, 0) if beer else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         beer = self._beer
         if beer is None:
-            return {ENTITY_TYPE_ATTR: ENTITY_TYPE}
+            return {ENTITY_TYPE_ATTR: ENTITY_TYPE, "size": self._size}
+        main = self._size == self._manager.main_size
         return {
             ENTITY_TYPE_ATTR: ENTITY_TYPE,
+            "size": self._size,
+            "main_size": self._manager.main_size,
             "beer_name": beer.name,
             "batch_number": beer.batch_number,
             "brew_session_id": beer.key,
@@ -115,7 +125,8 @@ class BottleStockNumber(NumberEntity):
             "cap_color_hex": beer.cap_color_hex,
             "status": beer.last_status,
             "source_entity_id": beer.source_entity_id,
-            "default_stock": self._manager.default_stock,
+            # Only the main size starts full; "Full" on the card resets to this.
+            "default_stock": self._manager.default_stock if main else 0,
         }
 
     async def async_added_to_hass(self) -> None:
@@ -128,18 +139,16 @@ class BottleStockNumber(NumberEntity):
         )
 
     async def async_set_native_value(self, value: float) -> None:
-        self._manager.async_set_stock(self._key, int(value))
+        self._manager.async_set_stock(self._key, self._size, int(value))
 
     async def async_adjust(self, amount: int) -> None:
-        self._manager.async_adjust_stock(self._key, amount)
+        self._manager.async_adjust_stock(self._key, self._size, amount)
 
 
 class BottleStockTotalNumber(NumberEntity):
-    """Every bottle you own, full or empty. The card's Empties tile sets it."""
+    """Every bottle of one size you own, full or empty. Set from the Empties tile."""
 
     _attr_has_entity_name = False
-    _attr_name = "Bottle Stock total bottles"
-    _attr_unique_id = "total_bottles"
     _attr_should_poll = False
     _attr_mode = NumberMode.BOX
     _attr_native_min_value = 0
@@ -147,19 +156,23 @@ class BottleStockTotalNumber(NumberEntity):
     _attr_native_step = 1
     _attr_icon = "mdi:bottle-wine-outline"
 
-    def __init__(self, manager: BottleStockManager) -> None:
+    def __init__(self, manager: BottleStockManager, size: str) -> None:
         self._manager = manager
+        self._size = size
+        self._attr_name = f"Bottle Stock total {size} ml bottles"
+        self._attr_unique_id = f"total_bottles_{size}"
 
     @property
     def native_value(self) -> float:
-        return self._manager.total_bottles
+        return self._manager.totals.get(self._size, 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
             ENTITY_TYPE_ATTR: ENTITY_TYPE_TOTAL,
-            "full_bottles": self._manager.full_bottles,
-            "empty_bottles": self._manager.empty_bottles,
+            "size": self._size,
+            "full_bottles": self._manager.full_bottles(self._size),
+            "empty_bottles": self._manager.empty_bottles(self._size),
         }
 
     async def async_added_to_hass(self) -> None:
@@ -170,7 +183,9 @@ class BottleStockTotalNumber(NumberEntity):
         )
 
     async def async_set_native_value(self, value: float) -> None:
-        self._manager.async_set_total(int(value))
+        self._manager.async_set_total(self._size, int(value))
 
     async def async_adjust(self, amount: int) -> None:
-        self._manager.async_set_total(self._manager.total_bottles + amount)
+        self._manager.async_set_total(
+            self._size, self._manager.totals.get(self._size, 0) + amount
+        )

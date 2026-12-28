@@ -29,14 +29,15 @@ class BottleStockCard extends HTMLElement {
     super();
     this._config = { ...DEFAULT_CONFIG };
     this._hass = null;
-    this._tiles = new Map(); // entity_id -> tile element
+    this._tiles = new Map(); // beer key (brew session ID) -> tile element
     this._order = [];
     this._optimistic = new Map(); // entity_id -> { value, until }
     this._press = null;
-    this._dialog = null; // { entityId, value, mode: 'beer' | 'total' }
-    this._totalEntity = null; // number entity holding the bottles you own
+    this._dialog = null; // { key, size, value, mode: 'beer' | 'total' }
+    this._picker = null; // { key, opened, timer }
+    this._lastSize = new Map(); // beer key -> size last taken
     this._emptiesTile = null;
-    this._empties = null; // { total, empty }
+    this._empties = null; // [{ size, entityId, total, full, empty }]
     this._repeat = null;
     this.attachShadow({ mode: 'open' });
     this._build();
@@ -158,6 +159,7 @@ class BottleStockCard extends HTMLElement {
     if (this._resizeObserver) this._resizeObserver.disconnect();
     this._cancelPress();
     this._stopRepeat();
+    this._closePicker();
   }
 
   // ---- DOM ----------------------------------------------------------------
@@ -171,6 +173,10 @@ class BottleStockCard extends HTMLElement {
         <div class="backdrop" hidden>
           <div class="dialog" role="dialog" aria-modal="true">
             <div class="d-title"></div>
+            <div class="sizes" role="group" aria-label="Bottle size">
+              <button type="button" data-size="500">500 ml</button>
+              <button type="button" data-size="330">330 ml</button>
+            </div>
             <div class="stepper">
               <button type="button" class="step" data-step="-1" aria-label="One fewer">&minus;</button>
               <output class="d-value"></output>
@@ -186,12 +192,26 @@ class BottleStockCard extends HTMLElement {
             </div>
           </div>
         </div>
+        <div class="picker" role="dialog" aria-modal="true" aria-label="Which size?" hidden>
+          <div class="p-title"></div>
+          <div class="p-sizes">
+            <button type="button" data-size="500"><span class="p-size">500 ml</span><span class="p-left"></span></button>
+            <button type="button" data-size="330"><span class="p-size">330 ml</span><span class="p-left"></span></button>
+          </div>
+        </div>
       </ha-card>`;
     const root = this.shadowRoot;
     this._card = root.querySelector('ha-card');
     this._grid = root.querySelector('.grid');
     this._empty = root.querySelector('.empty-state');
     this._backdrop = root.querySelector('.backdrop');
+    this._pickerEl = root.querySelector('.picker');
+    this._pickerEl.addEventListener('click', (e) => this._onPickerClick(e));
+    this._pickerEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    this._backdrop.querySelector('.sizes').addEventListener('click', (e) => {
+      const button = e.target.closest('button[data-size]');
+      if (button) this._switchSize(button.dataset.size);
+    });
 
     this._grid.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     this._grid.addEventListener('pointermove', (e) => this._onPointerMove(e));
@@ -224,7 +244,7 @@ class BottleStockCard extends HTMLElement {
 
   _beers() {
     const states = (this._hass && this._hass.states) || {};
-    const beers = [];
+    const byKey = new Map();
     for (const [entityId, stateObj] of Object.entries(states)) {
       if (!entityId.startsWith('number.')) continue;
       const attrs = stateObj.attributes || {};
@@ -234,18 +254,36 @@ class BottleStockCard extends HTMLElement {
       if (!active) continue;
       const stock = Number.parseInt(stateObj.state, 10);
       if (!Number.isFinite(stock)) continue;
-      const count = this._displayCount(entityId, stock);
-      if (!this._config.show_empty && count <= 0 && !this._tiles.has(entityId)) continue;
-      beers.push({
+      // One entity per beer and size. Before 0.4 there was one, with no size.
+      const size = _size(attrs.size);
+      const key = String(attrs.brew_session_id ?? entityId);
+      let beer = byKey.get(key);
+      if (!beer) {
+        beer = {
+          key,
+          name: attrs.beer_name || attrs.friendly_name || entityId,
+          abv: Number.parseFloat(attrs.abv),
+          capColor: attrs.cap_color_hex || '',
+          conditioning: attrs.status === 'conditioning',
+          batch: Number.parseInt(attrs.batch_number, 10),
+          mainSize: _size(attrs.main_size),
+          sizes: {},
+        };
+        byKey.set(key, beer);
+      }
+      beer.sizes[size] = {
         entityId,
-        count,
-        name: attrs.beer_name || attrs.friendly_name || entityId,
-        abv: Number.parseFloat(attrs.abv),
-        capColor: attrs.cap_color_hex || '',
-        conditioning: attrs.status === 'conditioning',
-        batch: Number.parseInt(attrs.batch_number, 10),
-        defaultStock: Number.parseInt(attrs.default_stock, 10) || 40,
-      });
+        count: this._displayCount(entityId, stock),
+        defaultStock: Number.parseInt(attrs.default_stock, 10) || 0,
+      };
+    }
+    const beers = [];
+    for (const beer of byKey.values()) {
+      beer.count = Object.values(beer.sizes).reduce((sum, part) => sum + Math.max(0, part.count), 0);
+      // Sizes with bottles left. Two of them means a tap asks which one.
+      beer.inUse = SIZES.filter((size) => beer.sizes[size] && beer.sizes[size].count > 0);
+      if (!this._config.show_empty && beer.count <= 0 && !this._tiles.has(beer.key)) continue;
+      beers.push(beer);
     }
     const byName = (a, b) => String(a.name).localeCompare(String(b.name));
     const sorters = {
@@ -259,6 +297,13 @@ class BottleStockCard extends HTMLElement {
     };
     beers.sort(sorters[this._config.sort]);
     return beers;
+  }
+
+  // The sizes a tile shows: those with bottles left, else the main size at 0.
+  _shownSizes(beer) {
+    if (beer.inUse.length) return beer.inUse;
+    if (beer.sizes[beer.mainSize]) return [beer.mainSize];
+    return Object.keys(beer.sizes).slice(0, 1);
   }
 
   _displayCount(entityId, stock) {
@@ -278,31 +323,38 @@ class BottleStockCard extends HTMLElement {
     let beers = this._beers();
     // Keep the tile order stable while tapping ("stock" order would shuffle
     // tiles under a finger); re-order only when the set of beers changes.
-    const ids = beers.map((b) => b.entityId);
-    const sameSet = ids.length === this._order.length && ids.every((id) => this._tiles.has(id));
+    const keys = beers.map((b) => b.key);
+    const sameSet = keys.length === this._order.length && keys.every((key) => this._tiles.has(key));
     if (force || !sameSet) {
       const keep = this._config.show_empty ? beers : beers.filter((b) => b.count > 0);
       this._rebuildTiles(keep);
       beers = keep;
     }
-    const byId = new Map(beers.map((b) => [b.entityId, b]));
-    for (const [entityId, tile] of this._tiles) {
-      const beer = byId.get(entityId);
+    const byKey = new Map(beers.map((b) => [b.key, b]));
+    for (const [key, tile] of this._tiles) {
+      const beer = byKey.get(key);
       if (beer) this._paintTile(tile, beer);
     }
     this._updateEmpties(beers);
     this._empty.hidden = this._tiles.size > 0 || Boolean(this._emptiesTile);
     if (this._dialog) this._paintDialog();
+    if (this._picker) this._paintPicker();
   }
 
-  // Empties = every bottle you own minus the full ones on the card. Uses the
-  // counts as shown, so it moves the moment a tile is tapped.
+  // Empties = the bottles of a size you own minus the full ones on the card.
+  // Uses the counts as shown, so it moves the moment a tile is tapped.
   _updateEmpties(beers) {
     const states = this._hass.states || {};
-    const totalId = Object.keys(states).find((id) => id.startsWith('number.')
-      && (states[id].attributes || {}).bottle_stock_entity_type === 'total');
-    this._totalEntity = totalId || null;
-    const want = Boolean(this._config.show_empties && totalId);
+    const totals = {};
+    for (const [entityId, stateObj] of Object.entries(states)) {
+      if (!entityId.startsWith('number.')) continue;
+      const attrs = stateObj.attributes || {};
+      if (attrs.bottle_stock_entity_type !== 'total') continue;
+      const size = _size(attrs.size);
+      const total = this._displayCount(entityId, Number.parseInt(stateObj.state, 10) || 0);
+      totals[size] = { entityId, total };
+    }
+    const want = Boolean(this._config.show_empties && Object.keys(totals).length);
     if (want !== Boolean(this._emptiesTile)) {
       this._emptiesTile = want ? this._makeEmptiesTile() : null;
       this._layout();
@@ -311,41 +363,52 @@ class BottleStockCard extends HTMLElement {
       this._empties = null;
       return;
     }
-    const total = this._displayCount(totalId, Number.parseInt(states[totalId].state, 10) || 0);
-    const full = beers.reduce((sum, beer) => sum + Math.max(0, beer.count), 0);
-    this._empties = { total, empty: total - full };
+    this._empties = SIZES.filter((size) => totals[size]).map((size) => {
+      const full = beers.reduce((sum, beer) => sum + Math.max(0, (beer.sizes[size] || {}).count || 0), 0);
+      const { entityId, total } = totals[size];
+      return { size, entityId, total, full, empty: total - full };
+    });
+    // A size you neither own nor have bottled is left off.
+    const shown = this._empties.filter((line) => line.total > 0 || line.full > 0);
+    const parts = shown.map((line) => ({
+      text: line.total > 0 ? `${line.empty}/${line.total}` : '–',
+      size: line.size,
+      cls: line.total > 0 && line.empty < 0 ? 'out' : '',
+    }));
+    if (!parts.length) parts.push({ text: '–', size: '', cls: '' });
     const count = this._emptiesTile.lastChild;
-    const text = total > 0 ? `${total - full}/${total}` : '–';
-    if (count.textContent !== text) count.textContent = text;
-    this._emptiesTile.classList.toggle('short', total > 0 && total - full < 0);
-    this._emptiesTile.setAttribute('aria-label', total > 0
-      ? `Empties: ${total - full} of ${total} bottles. Tap to set the total.`
-      : 'Empties. Tap to set how many bottles you own.');
+    _paintParts(count, parts);
+    count.classList.toggle('stack', parts.length > 1);
+    const said = shown.map((line) => (line.total > 0
+      ? `${line.size} ml: ${line.empty} of ${line.total} empty`
+      : `${line.size} ml: total not set`));
+    this._emptiesTile.setAttribute('aria-label', `Empties. ${said.join('. ') || 'Total not set'}. Tap to set the totals.`);
   }
 
   _makeEmptiesTile() {
     const tile = document.createElement('button');
     tile.type = 'button';
     tile.className = 'tile empties';
-    tile.dataset.entity = EMPTIES_KEY;
+    tile.dataset.key = EMPTIES_KEY;
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = 'Empties';
     const count = document.createElement('span');
     count.className = 'count';
     tile.append(name, count);
+    tile.addEventListener('animationend', () => tile.classList.remove('flash', 'flash-bad'));
     return tile;
   }
 
   _rebuildTiles(beers) {
     const next = new Map();
     for (const beer of beers) {
-      let tile = this._tiles.get(beer.entityId);
+      let tile = this._tiles.get(beer.key);
       if (!tile) {
         tile = document.createElement('button');
         tile.type = 'button';
         tile.className = 'tile';
-        tile.dataset.entity = beer.entityId;
+        tile.dataset.key = beer.key;
         const name = document.createElement('span');
         name.className = 'name';
         const beerName = document.createElement('span');
@@ -358,10 +421,10 @@ class BottleStockCard extends HTMLElement {
         tile.append(name, count);
         tile.addEventListener('animationend', () => tile.classList.remove('flash', 'flash-bad'));
       }
-      next.set(beer.entityId, tile);
+      next.set(beer.key, tile);
     }
     this._tiles = next;
-    this._order = beers.map((b) => b.entityId);
+    this._order = beers.map((b) => b.key);
     this._layout();
   }
 
@@ -377,11 +440,17 @@ class BottleStockCard extends HTMLElement {
     const nameStyle = _capColorStyle(beer.capColor);
     if (name.getAttribute('style') !== nameStyle) name.setAttribute('style', nameStyle);
     tile.classList.toggle('conditioning', beer.conditioning);
-    const text = String(beer.count);
-    if (count.textContent !== text) count.textContent = text;
-    tile.classList.toggle('low', beer.count > 0 && beer.count <= this._config.low_stock);
+    const low = this._config.low_stock;
+    const shown = this._shownSizes(beer);
+    _paintParts(count, shown.map((size) => {
+      const n = beer.sizes[size].count;
+      return { text: String(n), size, cls: n <= 0 ? 'out' : n <= low ? 'low' : '' };
+    }));
+    count.classList.toggle('two', shown.length > 1);
     tile.classList.toggle('out', beer.count <= 0);
-    tile.setAttribute('aria-label', `${label}: ${beer.count} bottles${beer.conditioning ? ', conditioning' : ''}. Tap to take one, hold for more.`);
+    const said = shown.map((size) => `${beer.sizes[size].count} of ${size} ml`).join(' and ');
+    const action = beer.inUse.length > 1 ? 'Tap to pick a size' : 'Tap to take one';
+    tile.setAttribute('aria-label', `${label}: ${said}${beer.conditioning ? ', conditioning' : ''}. ${action}, hold for more.`);
     tile._beer = beer;
   }
 
@@ -389,7 +458,7 @@ class BottleStockCard extends HTMLElement {
   // rows so a short last row stretches to fill the width.
   _layout() {
     const order = this._emptiesTile ? [...this._order, EMPTIES_KEY] : this._order;
-    const tileFor = (id) => (id === EMPTIES_KEY ? this._emptiesTile : this._tiles.get(id));
+    const tileFor = (key) => (key === EMPTIES_KEY ? this._emptiesTile : this._tiles.get(key));
     const n = order.length;
     const grid = this._grid;
     if (!n) {
@@ -423,7 +492,7 @@ class BottleStockCard extends HTMLElement {
       if (extra > 0) extra -= 1;
       const row = document.createElement('div');
       row.className = 'row';
-      for (const id of order.slice(index, index + size)) row.append(tileFor(id));
+      for (const key of order.slice(index, index + size)) row.append(tileFor(key));
       index += size;
       rows.push(row);
     }
@@ -453,7 +522,7 @@ class BottleStockCard extends HTMLElement {
         this._press.held = true;
         tile.classList.remove('pressing');
         this._haptic('medium');
-        this._openDialog(tile.dataset.entity);
+        this._openDialog(tile.dataset.key);
       }, HOLD_MS),
     };
   }
@@ -471,7 +540,7 @@ class BottleStockCard extends HTMLElement {
     this._cancelPress();
     if (press.held) return;
     if (this._tileFrom(event) !== press.tile) return;
-    this._take(press.tile.dataset.entity);
+    this._take(press.tile.dataset.key);
   }
 
   _onContextMenu(event) {
@@ -480,13 +549,13 @@ class BottleStockCard extends HTMLElement {
     const tile = this._tileFrom(event);
     if (!tile) return;
     if (this._press) this._press.held = true;
-    this._openDialog(tile.dataset.entity);
+    this._openDialog(tile.dataset.key);
   }
 
   _onKeyboardClick(event) {
     if (event.detail !== 0) return; // pointer clicks are handled above
     const tile = this._tileFrom(event);
-    if (tile) this._take(tile.dataset.entity);
+    if (tile) this._take(tile.dataset.key);
   }
 
   _cancelPress() {
@@ -496,31 +565,40 @@ class BottleStockCard extends HTMLElement {
     this._press = null;
   }
 
-  _take(entityId) {
-    if (entityId === EMPTIES_KEY) {
+  _take(key) {
+    if (key === EMPTIES_KEY) {
       this._openDialog(EMPTIES_KEY);
       return;
     }
-    const tile = this._tiles.get(entityId);
+    const tile = this._tiles.get(key);
     if (!tile || !tile._beer) return;
-    const current = tile._beer.count;
-    if (current <= 0) {
-      this._flash(tile, false);
+    const beer = tile._beer;
+    if (beer.inUse.length > 1) {
+      this._openPicker(key);
+      return;
+    }
+    this._takeSize(key, beer.inUse[0] || this._shownSizes(beer)[0]);
+  }
+
+  _takeSize(key, size) {
+    const tile = this._tiles.get(key);
+    const part = tile && tile._beer && tile._beer.sizes[size];
+    if (!part || part.count <= 0) {
+      if (tile) this._flash(tile, false);
       this._haptic('failure');
       return;
     }
-    this._setOptimistic(entityId, current - 1);
+    this._lastSize.set(key, size);
+    this._setOptimistic(part.entityId, part.count - 1);
     this._flash(tile, true);
     this._haptic('light');
-    this._adjust(entityId, -1);
+    this._adjust(part.entityId, -1);
   }
 
   _setOptimistic(entityId, value) {
     this._optimistic.set(entityId, { value, until: Date.now() + OPTIMISTIC_TTL_MS });
-    const tile = this._tiles.get(entityId);
-    if (tile && tile._beer) this._paintTile(tile, { ...tile._beer, count: value });
-    // A beer's count or the total changed: the Empties tile follows at once.
-    if (this._hass) this._updateEmpties(this._beers());
+    // Repaint from the shown counts: the tile and Empties follow at once.
+    this._update(false);
   }
 
   async _adjust(entityId, amount) {
@@ -542,8 +620,11 @@ class BottleStockCard extends HTMLElement {
   _failed(entityId, error) {
     console.error('Bottle Stock card: update failed', error);
     this._optimistic.delete(entityId);
-    const tile = this._tiles.get(entityId);
-    if (tile) this._flash(tile, false);
+    for (const tile of this._tiles.values()) {
+      if (tile._beer && Object.values(tile._beer.sizes).some((part) => part.entityId === entityId)) {
+        this._flash(tile, false);
+      }
+    }
     this._update(false);
   }
 
@@ -557,19 +638,72 @@ class BottleStockCard extends HTMLElement {
     window.dispatchEvent(new CustomEvent('haptic', { detail: type, bubbles: true, composed: true }));
   }
 
+  // ---- Size picker --------------------------------------------------------
+  // A beer with bottles left in both sizes: the tap asks which one you took,
+  // with buttons as big as the card. It closes itself if left alone.
+
+  _openPicker(key) {
+    this._closePicker();
+    this._picker = {
+      key,
+      opened: Date.now(),
+      timer: setTimeout(() => this._closePicker(), PICKER_TIMEOUT_MS),
+    };
+    this._pickerEl.hidden = false;
+    this._paintPicker();
+  }
+
+  _closePicker() {
+    if (!this._picker) return;
+    clearTimeout(this._picker.timer);
+    this._picker = null;
+    this._pickerEl.hidden = true;
+  }
+
+  _paintPicker() {
+    const tile = this._tiles.get(this._picker.key);
+    const beer = tile && tile._beer;
+    if (!beer || beer.inUse.length < 2) {
+      this._closePicker();
+      return;
+    }
+    const title = this._pickerEl.querySelector('.p-title');
+    title.textContent = beer.name;
+    title.setAttribute('style', _capColorStyle(beer.capColor));
+    for (const button of this._pickerEl.querySelectorAll('button[data-size]')) {
+      const part = beer.sizes[button.dataset.size];
+      button.hidden = !part || part.count <= 0;
+      if (part) button.querySelector('.p-left').textContent = `${part.count} left`;
+    }
+  }
+
+  _onPickerClick(event) {
+    if (!this._picker) return;
+    // Ignore a click that lands within moments of opening: it is the tap
+    // that opened the picker, not a choice.
+    if (Date.now() - this._picker.opened < PICKER_GUARD_MS) return;
+    const button = event.target.closest('button[data-size]');
+    const { key } = this._picker;
+    this._closePicker();
+    if (button) this._takeSize(key, button.dataset.size);
+  }
+
   // ---- Hold menu ----------------------------------------------------------
 
-  _openDialog(entityId) {
-    if (this._dialog && this._dialog.entityId === entityId) return;
-    if (entityId === EMPTIES_KEY) {
-      if (!this._totalEntity || !this._empties) return;
-      // Not set yet: start from the full bottles, the least it can be.
-      const { total, empty } = this._empties;
-      this._dialog = { entityId, mode: 'total', value: total > 0 ? total : total - empty };
+  _openDialog(key) {
+    if (this._dialog && this._dialog.key === key) return;
+    this._closePicker();
+    if (key === EMPTIES_KEY) {
+      if (!this._empties || !this._empties.length) return;
+      const line = this._empties.find((l) => l.total > 0 || l.full > 0) || this._empties[0];
+      this._dialog = { key, mode: 'total', size: line.size, value: _totalStart(line) };
     } else {
-      const tile = this._tiles.get(entityId);
+      const tile = this._tiles.get(key);
       if (!tile || !tile._beer) return;
-      this._dialog = { entityId, mode: 'beer', value: tile._beer.count };
+      const beer = tile._beer;
+      const last = this._lastSize.get(key);
+      const size = last && beer.inUse.includes(last) ? last : this._shownSizes(beer)[0];
+      this._dialog = { key, mode: 'beer', size, value: beer.sizes[size].count };
     }
     this._backdrop.hidden = false;
     this._paintDialog();
@@ -581,30 +715,58 @@ class BottleStockCard extends HTMLElement {
     this._backdrop.hidden = true;
   }
 
+  _switchSize(size) {
+    const dialog = this._dialog;
+    if (!dialog || dialog.size === size) return;
+    if (dialog.mode === 'total') {
+      const line = (this._empties || []).find((l) => l.size === size);
+      if (!line) return;
+      dialog.value = _totalStart(line);
+    } else {
+      const tile = this._tiles.get(dialog.key);
+      const part = tile && tile._beer && tile._beer.sizes[size];
+      if (!part) return;
+      dialog.value = part.count;
+    }
+    dialog.size = size;
+    this._paintDialog();
+  }
+
   _paintDialog() {
     const root = this._backdrop;
-    const totalMode = this._dialog.mode === 'total';
+    const dialog = this._dialog;
+    const totalMode = dialog.mode === 'total';
     root.querySelector('.dialog').classList.toggle('total-mode', totalMode);
+    let has;
     if (totalMode) {
-      if (!this._totalEntity) {
+      if (!this._empties || !this._empties.some((l) => l.size === dialog.size)) {
         this._closeDialog();
         return;
       }
       root.querySelector('.d-title').textContent = 'Total bottles';
-      root.querySelector('.d-value').textContent = String(this._dialog.value);
-      root.querySelector('.d-set').textContent = String(this._dialog.value);
-      return;
+      has = (size) => this._empties.some((l) => l.size === size);
+    } else {
+      const tile = this._tiles.get(dialog.key);
+      const beer = tile && tile._beer;
+      if (!beer || !beer.sizes[dialog.size]) {
+        this._closeDialog();
+        return;
+      }
+      root.querySelector('.d-title').textContent = beer.name;
+      const full = beer.sizes[dialog.size].defaultStock;
+      root.querySelector('.d-full').textContent = String(full);
+      root.querySelector('[data-act="full"]').hidden = full <= 0;
+      has = (size) => Boolean(beer.sizes[size]);
     }
-    const tile = this._tiles.get(this._dialog.entityId);
-    if (!tile || !tile._beer) {
-      this._closeDialog();
-      return;
+    const buttons = [...root.querySelectorAll('.sizes button')];
+    for (const button of buttons) {
+      button.hidden = !has(button.dataset.size);
+      button.classList.toggle('on', button.dataset.size === dialog.size);
+      button.setAttribute('aria-pressed', String(button.dataset.size === dialog.size));
     }
-    const beer = tile._beer;
-    root.querySelector('.d-title').textContent = beer.name;
-    root.querySelector('.d-value').textContent = String(this._dialog.value);
-    root.querySelector('.d-set').textContent = String(this._dialog.value);
-    root.querySelector('.d-full').textContent = String(beer.defaultStock);
+    root.querySelector('.sizes').hidden = buttons.filter((b) => !b.hidden).length < 2;
+    root.querySelector('.d-value').textContent = String(dialog.value);
+    root.querySelector('.d-set').textContent = String(dialog.value);
   }
 
   _stepDialog(step) {
@@ -633,12 +795,12 @@ class BottleStockCard extends HTMLElement {
       this._stepDialog(act === 'up10' ? 10 : -10);
       return;
     }
-    const entityId = this._totalEntity;
-    const value = this._dialog.value;
+    const { size, value } = this._dialog;
+    const line = (this._empties || []).find((l) => l.size === size);
     this._closeDialog();
-    if (act !== 'set' || !entityId) return;
-    this._setOptimistic(entityId, value);
-    this._setValue(entityId, value);
+    if (act !== 'set' || !line) return;
+    this._setOptimistic(line.entityId, value);
+    this._setValue(line.entityId, value);
     if (this._emptiesTile) this._flash(this._emptiesTile, true);
   }
 
@@ -649,24 +811,60 @@ class BottleStockCard extends HTMLElement {
       this._onTotalAction(button.dataset.act);
       return;
     }
-    const { entityId } = this._dialog;
-    const tile = this._tiles.get(entityId);
-    const beer = tile && tile._beer;
+    const { key, size, value: chosen } = this._dialog;
+    const tile = this._tiles.get(key);
+    const part = tile && tile._beer && tile._beer.sizes[size];
     const act = button.dataset.act;
-    const chosen = this._dialog.value;
     this._closeDialog();
-    if (!beer || act === 'close') return;
+    if (!part || act === 'close') return;
     if (act === 'undo') {
-      this._setOptimistic(entityId, beer.count + 1);
+      this._setOptimistic(part.entityId, part.count + 1);
       this._flash(tile, true);
-      this._adjust(entityId, 1);
+      this._adjust(part.entityId, 1);
     } else if (act === 'set' || act === 'full') {
-      const value = act === 'full' ? beer.defaultStock : chosen;
-      this._setOptimistic(entityId, value);
+      const value = act === 'full' ? part.defaultStock : chosen;
+      this._setOptimistic(part.entityId, value);
       this._flash(tile, true);
-      this._setValue(entityId, value);
+      this._setValue(part.entityId, value);
     }
   }
+}
+
+// Bottle sizes in ml, main first. Matches the integration's SIZES.
+const SIZES = ['500', '330'];
+const PICKER_TIMEOUT_MS = 5000;
+const PICKER_GUARD_MS = 250;
+
+function _size(value) {
+  const size = String(value ?? '');
+  return SIZES.includes(size) ? size : SIZES[0];
+}
+
+// Not set yet: start from the full bottles, the least it can be.
+function _totalStart(line) {
+  return line.total > 0 ? line.total : line.full;
+}
+
+// Render counts as parts: a big number with a small size label under it.
+function _paintParts(container, parts) {
+  const sig = parts.map((p) => `${p.text}|${p.size}|${p.cls}`).join(';');
+  if (container._sig === sig) return;
+  container._sig = sig;
+  container.replaceChildren(...parts.map((p) => {
+    const part = document.createElement('span');
+    part.className = p.cls ? `part ${p.cls}` : 'part';
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = p.text;
+    part.append(num);
+    if (p.size) {
+      const label = document.createElement('span');
+      label.className = 'sz';
+      label.textContent = `${p.size} ml`;
+      part.append(label);
+    }
+    return part;
+  }));
 }
 
 const DEFAULT_NAME_COLOR = '#ffffff';
@@ -740,8 +938,10 @@ const STYLES = `
     transition: transform 120ms ease, background-color 200ms ease;
   }
   .tile.empties .name { font-style: italic; }
-  .tile.empties .count { font-style: italic; font-size: clamp(16px, min(40cqh, 24cqw), 200px); }
-  .tile.empties.short .count { color: var(--error-color, #db4437); }
+  .tile.empties .count { font-style: italic; flex-direction: column; align-items: center; font-size: clamp(16px, min(40cqh, 24cqw), 200px); }
+  .tile.empties .count.stack { gap: 3cqh; font-size: clamp(12px, min(22cqh, 18cqw), 160px); }
+  .tile.empties .part { flex-direction: row; align-items: baseline; gap: 0.3em; }
+  .tile.empties .sz { margin-top: 0; }
   .dialog .total-only { display: none; }
   .dialog.total-mode .total-only { display: block; }
   .dialog.total-mode .beer-only { display: none; }
@@ -769,14 +969,30 @@ const STYLES = `
   }
   .abv { white-space: nowrap; }
   .count {
-    font-size: clamp(20px, min(48cqh, 40cqw), 260px);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 14cqw;
+    font-size: clamp(20px, min(40cqh, 40cqw), 260px);
     font-weight: 700;
     line-height: 1;
     font-variant-numeric: tabular-nums;
   }
-  .tile.low .count { color: var(--warning-color, #ffa600); }
+  /* Two sizes side by side: each number gets half the width. */
+  .count.two { font-size: clamp(16px, min(36cqh, 24cqw), 200px); }
+  .part { display: flex; flex-direction: column; align-items: center; }
+  .num { line-height: 1; }
+  .sz {
+    margin-top: 2px;
+    font-size: clamp(9px, 9cqmin, 30px);
+    font-weight: 500;
+    font-style: normal;
+    white-space: nowrap;
+    opacity: 0.7;
+  }
+  .part.low .num { color: var(--warning-color, #ffa600); }
   .tile.out { opacity: 0.45; }
-  .tile.out .count { color: var(--error-color, #db4437); }
+  .part.out .num { color: var(--error-color, #db4437); }
   .tile.flash { animation: flash-ok 450ms ease-out; }
   .tile.flash .count { animation: pop 450ms ease-out; }
   .tile.flash-bad { animation: flash-bad 450ms ease-out; }
@@ -870,6 +1086,62 @@ const STYLES = `
     font-size: clamp(28px, 14cqmin, 64px);
     line-height: 1;
   }
+  .sizes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3cqmin;
+  }
+  .dialog .sizes button { min-height: 36px; }
+  .dialog .sizes button.on {
+    background: var(--primary-color);
+    color: var(--text-primary-color, #fff);
+  }
+  .picker {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: ${GAP_PX}px;
+    padding: ${GAP_PX}px;
+    background: var(--card-background-color, #1c1c1c);
+    container-type: size;
+  }
+  .p-title {
+    font-size: clamp(14px, 9cqh, 40px);
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .p-sizes {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    gap: ${GAP_PX}px;
+  }
+  .p-sizes button {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4cqh;
+    border: none;
+    border-radius: 12px;
+    font: inherit;
+    color: var(--primary-text-color);
+    background: var(--bottle-stock-tile-color, rgba(var(--rgb-primary-color, 3, 169, 244), 0.14));
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .p-sizes button:active { background: var(--success-color, #43a047); }
+  .p-size { font-size: clamp(20px, min(22cqh, 12cqw), 120px); font-weight: 700; }
+  .p-left { font-size: clamp(12px, min(10cqh, 6cqw), 48px); opacity: 0.75; }
   .dialog .primary {
     background: var(--primary-color);
     color: var(--text-primary-color, #fff);

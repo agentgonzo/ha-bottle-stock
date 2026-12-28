@@ -7,6 +7,10 @@ PLATFORMS = ["number"]
 
 CONF_DEFAULT_STOCK = "default_stock"
 DEFAULT_STOCK = 40
+CONF_MAIN_SIZE = "main_size"
+# Bottle sizes in ml, as strings (they key storage, unique IDs and attributes).
+SIZES = ("500", "330")
+DEFAULT_MAIN_SIZE = "500"
 MAX_STOCK = 9999
 
 # Attribute values the Grainfather integration puts on its Batch Number sensor.
