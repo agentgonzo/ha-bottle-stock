@@ -24,6 +24,7 @@ from .const import (
     SERVING_STATUS,
     SIGNAL_BEER_ADDED,
     SIGNAL_BEER_UPDATED,
+    SIGNAL_TOTAL_UPDATED,
     SOURCE_ENTITY_TYPE,
     SOURCE_ENTITY_TYPE_ATTR,
     STORAGE_KEY,
@@ -150,6 +151,8 @@ class BottleStockManager:
         # Beers whose device the user deleted while tracked. They are not
         # re-created until the source leaves conditioning/serving and returns.
         self._dismissed: set[str] = set()
+        # Every bottle you own, full or empty. 0 means not set yet.
+        self.total_bottles = 0
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._unsub: Any = None
 
@@ -163,6 +166,7 @@ class BottleStockManager:
                 continue
             self.beers[beer.key] = beer
         self._dismissed = set(data.get("dismissed", []))
+        self.total_bottles = int(data.get("total_bottles", 0) or 0)
 
     @callback
     def async_start(self) -> None:
@@ -245,6 +249,7 @@ class BottleStockManager:
             self._schedule_save()
             _LOGGER.info("Tracking bottles of %s (%s)", beer.name, beer.stock)
             async_dispatcher_send(self.hass, SIGNAL_BEER_ADDED, beer)
+            async_dispatcher_send(self.hass, SIGNAL_TOTAL_UPDATED)
             return
 
         changed = (
@@ -292,10 +297,30 @@ class BottleStockManager:
         if beer.active:
             self._dismissed.add(key)
         self._schedule_save()
+        async_dispatcher_send(self.hass, SIGNAL_TOTAL_UPDATED)
+
+    @property
+    def full_bottles(self) -> int:
+        """Full bottles of the beers on the card (conditioning or serving)."""
+        return sum(beer.stock for beer in self.beers.values() if beer.active)
+
+    @property
+    def empty_bottles(self) -> int:
+        return self.total_bottles - self.full_bottles
+
+    @callback
+    def async_set_total(self, value: int) -> None:
+        value = max(0, min(MAX_STOCK, int(value)))
+        if value != self.total_bottles:
+            self.total_bottles = value
+            self._schedule_save()
+            async_dispatcher_send(self.hass, SIGNAL_TOTAL_UPDATED)
 
     @callback
     def _notify(self, beer: Beer) -> None:
         async_dispatcher_send(self.hass, SIGNAL_BEER_UPDATED.format(beer.key))
+        # Empties are derived from the beers' counts.
+        async_dispatcher_send(self.hass, SIGNAL_TOTAL_UPDATED)
 
     @callback
     def _schedule_save(self) -> None:
@@ -306,6 +331,7 @@ class BottleStockManager:
         return {
             "beers": [beer.to_store() for beer in self.beers.values()],
             "dismissed": sorted(self._dismissed),
+            "total_bottles": self.total_bottles,
         }
 
     async def async_flush(self) -> None:

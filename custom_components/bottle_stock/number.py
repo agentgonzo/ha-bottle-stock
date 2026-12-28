@@ -1,4 +1,4 @@
-"""Bottle count number entity, one per beer."""
+"""Bottle count number entities: one per beer, plus the total you own."""
 
 from __future__ import annotations
 
@@ -18,10 +18,12 @@ from .const import (
     DOMAIN,
     ENTITY_TYPE,
     ENTITY_TYPE_ATTR,
+    ENTITY_TYPE_TOTAL,
     MAX_STOCK,
     SERVICE_ADJUST,
     SIGNAL_BEER_ADDED,
     SIGNAL_BEER_UPDATED,
+    SIGNAL_TOTAL_UPDATED,
 )
 from .manager import Beer, BottleStockManager
 
@@ -33,7 +35,10 @@ async def async_setup_entry(
 ) -> None:
     manager = entry.runtime_data
     async_add_entities(
-        BottleStockNumber(manager, beer) for beer in manager.beers.values()
+        [
+            BottleStockTotalNumber(manager),
+            *(BottleStockNumber(manager, beer) for beer in manager.beers.values()),
+        ]
     )
 
     @callback
@@ -127,3 +132,45 @@ class BottleStockNumber(NumberEntity):
 
     async def async_adjust(self, amount: int) -> None:
         self._manager.async_adjust_stock(self._key, amount)
+
+
+class BottleStockTotalNumber(NumberEntity):
+    """Every bottle you own, full or empty. The card's Empties tile sets it."""
+
+    _attr_has_entity_name = False
+    _attr_name = "Bottle Stock total bottles"
+    _attr_unique_id = "total_bottles"
+    _attr_should_poll = False
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_STOCK
+    _attr_native_step = 1
+    _attr_icon = "mdi:bottle-wine-outline"
+
+    def __init__(self, manager: BottleStockManager) -> None:
+        self._manager = manager
+
+    @property
+    def native_value(self) -> float:
+        return self._manager.total_bottles
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            ENTITY_TYPE_ATTR: ENTITY_TYPE_TOTAL,
+            "full_bottles": self._manager.full_bottles,
+            "empty_bottles": self._manager.empty_bottles,
+        }
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_TOTAL_UPDATED, self.async_write_ha_state
+            )
+        )
+
+    async def async_set_native_value(self, value: float) -> None:
+        self._manager.async_set_total(int(value))
+
+    async def async_adjust(self, amount: int) -> None:
+        self._manager.async_set_total(self._manager.total_bottles + amount)

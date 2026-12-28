@@ -10,6 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.bottle_stock.const import CONF_DEFAULT_STOCK, DOMAIN
 
 SOURCE = "sensor.grainfather_pale_ale_batch_number"
+TOTAL = "number.bottle_stock_total_bottles"
 
 
 def _set_source(
@@ -90,12 +91,10 @@ async def test_other_sensors_are_ignored(hass: HomeAssistant):
         {"grainfather_entity_type": "something_else", "status": "serving"},
     )
     await _setup(hass)
-    assert (
-        er.async_entries_for_config_entry(
-            er.async_get(hass), hass.config_entries.async_entries(DOMAIN)[0].entry_id
-        )
-        == []
+    entries = er.async_entries_for_config_entry(
+        er.async_get(hass), hass.config_entries.async_entries(DOMAIN)[0].entry_id
     )
+    assert [e.entity_id for e in entries] == [TOTAL]
 
 
 async def test_adjust_and_set(hass: HomeAssistant):
@@ -311,3 +310,61 @@ async def test_cap_color_follows_grainfather(hass: HomeAssistant):
     attrs = hass.states.get(entity_id).attributes
     assert attrs["cap_color"] == "red"
     assert attrs["cap_color_hex"] == "#e53935"
+
+
+async def test_total_bottles_and_empties(
+    hass: HomeAssistant, hass_storage, monkeypatch
+):
+    monkeypatch.setattr("custom_components.bottle_stock.manager._SAVE_DELAY", 0)
+    _set_source(hass, "serving")
+    _set_source(
+        hass,
+        "fermenting",
+        session_id=102,
+        name="Stout",
+        entity="sensor.gf_stout_batch_number",
+    )
+    await _setup(hass)
+    state = hass.states.get(TOTAL)
+    assert state.state == "0"
+    assert state.attributes["bottle_stock_entity_type"] == "total"
+    assert state.attributes["full_bottles"] == 40
+
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": TOTAL, "value": 140}, blocking=True
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        "adjust",
+        {"entity_id": _bottle_entity(hass), "amount": -3},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(TOTAL)
+    assert state.state == "140"
+    assert state.attributes["full_bottles"] == 37
+    assert state.attributes["empty_bottles"] == 103
+
+    # A second beer going on serve takes bottles from the empties.
+    _set_source(
+        hass,
+        "serving",
+        session_id=102,
+        name="Stout",
+        entity="sensor.gf_stout_batch_number",
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(TOTAL).attributes["empty_bottles"] == 63
+
+    await asyncio.sleep(0)
+    await hass.async_block_till_done()
+    data = next(v for k, v in hass_storage.items() if k.startswith(DOMAIN))["data"]
+    assert data["total_bottles"] == 140
+
+
+async def test_adjust_total(hass: HomeAssistant):
+    await _setup(hass)
+    await hass.services.async_call(
+        DOMAIN, "adjust", {"entity_id": TOTAL, "amount": 24}, blocking=True
+    )
+    assert hass.states.get(TOTAL).state == "24"

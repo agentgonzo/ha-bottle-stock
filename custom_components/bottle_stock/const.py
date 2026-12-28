@@ -20,12 +20,14 @@ TRACKED_STATUSES = frozenset({CONDITIONING_STATUS, SERVING_STATUS})
 # Marks our number entities so the card can find them.
 ENTITY_TYPE_ATTR = "bottle_stock_entity_type"
 ENTITY_TYPE = "beer"
+ENTITY_TYPE_TOTAL = "total"
 
 SERVICE_ADJUST = "adjust"
 ATTR_AMOUNT = "amount"
 
 SIGNAL_BEER_ADDED = f"{DOMAIN}_beer_added"
 SIGNAL_BEER_UPDATED = f"{DOMAIN}_beer_updated_{{}}"
+SIGNAL_TOTAL_UPDATED = f"{DOMAIN}_total_updated"
 
 STORAGE_KEY = DOMAIN
 STORAGE_VERSION = 1

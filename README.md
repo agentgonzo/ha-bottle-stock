@@ -25,6 +25,13 @@ and doesn't change it.
 
 Counts are stored by the integration, so they survive restarts.
 
+### Empties
+
+`number.bottle_stock_total_bottles` holds how many bottles you own. Empties
+are the total minus the full bottles of the beers on the card (conditioning
+and serving). The entity's `full_bottles` and `empty_bottles` attributes keep
+these figures for automations. The total starts at 0 (not set).
+
 ## Card
 
 ```yaml
@@ -44,6 +51,10 @@ white. Conditioning beers have a dashed outline.
   - **Add one back**, for a mistap.
   - **− / +** and **Set to N**, to set the count. Hold − or + to step quickly.
   - **Full**, to reset to the starting count.
+- The last tile, **Empties**, shows empty bottles over the total, such as
+  `27/140`. It updates as you tap. **Tap** it to set the total number of
+  bottles you own, with − / + and ±10. It turns red if the full bottles add up
+  to more than the total. Until you set a total it shows `–`.
 
 The grid picks the column count that gives the biggest tiles for the screen,
 and a short last row stretches to fill the width.
@@ -52,6 +63,7 @@ and a short last row stretches to fill the width.
 | --- | --- | --- |
 | `low_stock` | `6` | The count turns amber at or below this. |
 | `show_empty` | `true` | Show beers with 0 bottles left (dimmed). |
+| `show_empties` | `true` | Show the Empties tile last. |
 | `sort` | `batch` | `batch`, `name` or `stock` (most first). |
 | `columns` | `0` | Fixed column count; `0` picks automatically. |
 | `aspect_ratio` | `3:2` | Shape used only where the dashboard doesn't size the card (masonry view, or rows set to auto). |
@@ -73,7 +85,8 @@ For a kiosk screen, put the card alone in a **Panel** view.
 
 - `bottle_stock.adjust` adds or removes bottles: `amount: -1` takes one. The
   count never goes below 0.
-- `number.set_value` sets the count.
+- `number.set_value` sets the count, or the total on
+  `number.bottle_stock_total_bottles`.
 
 ```yaml
 action: bottle_stock.adjust
