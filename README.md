@@ -47,13 +47,16 @@ and a short last row stretches to fill the width.
 | `show_empty` | `true` | Show beers with 0 bottles left (dimmed). |
 | `sort` | `batch` | `batch`, `name` or `stock` (most first). |
 | `columns` | `0` | Fixed column count; `0` picks automatically. |
-| `height` | fills the screen | Any CSS height. |
+| `aspect_ratio` | `3:2` | The card keeps this shape at any width, like a screen. Use `4:3` for a 320×240 display. |
+| `height` | none | Any CSS height, such as `100dvh`. Overrides `aspect_ratio`. |
 
 ### On a small display
 
-For a 3-inch kiosk screen, put the card alone in a **Panel** view. By default
-the card fills the screen below the dashboard header. If you hide the header
-(for example with kiosk-mode), set `height: 100dvh`:
+The card is 3:2 by default, the shape of a 480×320 display, so 8 beers lay out
+4 × 2 at any card width. For a 320×240 screen, set `aspect_ratio: "4:3"`.
+
+To fill a kiosk screen exactly, put the card alone in a **Panel** view and set
+a height instead:
 
 ```yaml
 views:

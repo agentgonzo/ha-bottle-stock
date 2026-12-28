@@ -7,14 +7,17 @@ const REPEAT_DELAY_MS = 400;
 const REPEAT_EVERY_MS = 70;
 const OPTIMISTIC_TTL_MS = 8000;
 const GAP_PX = 6;
-// Tiles a little wider than tall read best: a name above a big number.
-const TILE_ASPECT = 1.3;
+// Score layouts by the tile's shorter side, so 8 beers on a 3:2 card come
+// out 4 x 2 rather than 3 + 3 + 2.
+const TILE_ASPECT = 1;
+const DEFAULT_ASPECT_RATIO = '3:2';
 
 const DEFAULT_CONFIG = {
   low_stock: 6,
   show_empty: true,
   sort: 'batch',
   columns: 0,
+  aspect_ratio: DEFAULT_ASPECT_RATIO,
   height: '',
 };
 
@@ -58,6 +61,7 @@ class BottleStockCard extends HTMLElement {
           },
         },
         { name: 'columns', selector: { number: { min: 0, max: 12, step: 1, mode: 'box' } } },
+        { name: 'aspect_ratio', selector: { text: {} } },
         { name: 'height', selector: { text: {} } },
       ],
       computeLabel: (schema) => ({
@@ -65,11 +69,13 @@ class BottleStockCard extends HTMLElement {
         show_empty: 'Show beers with no bottles left',
         sort: 'Order',
         columns: 'Columns (0 = automatic)',
-        height: 'Card height',
+        aspect_ratio: 'Shape (width:height)',
+        height: 'Fixed height',
       })[schema.name],
       computeHelper: (schema) => ({
         low_stock: 'The count turns amber at or below this many bottles.',
-        height: 'Any CSS height. Empty fills the screen below the dashboard header; use 100dvh in kiosk mode.',
+        aspect_ratio: 'The card keeps this shape at any width, like a screen. 3:2 suits a 480×320 display; use 4:3 for 320×240.',
+        height: 'Any CSS height, e.g. 100dvh to fill a kiosk screen. Overrides the shape when set.',
       })[schema.name],
     };
   }
@@ -83,8 +89,15 @@ class BottleStockCard extends HTMLElement {
     merged.show_empty = merged.show_empty !== false;
     merged.sort = SORTS.includes(merged.sort) ? merged.sort : 'batch';
     merged.height = typeof merged.height === 'string' ? merged.height.trim() : '';
+    merged.aspect_ratio = _parseRatio(merged.aspect_ratio) ? String(merged.aspect_ratio) : DEFAULT_ASPECT_RATIO;
     this._config = merged;
-    this._card.style.height = merged.height || 'calc(100dvh - var(--header-height, 56px))';
+    if (merged.height) {
+      this._card.style.height = merged.height;
+      this._card.style.aspectRatio = 'auto';
+    } else {
+      this._card.style.height = '';
+      this._card.style.aspectRatio = String(_parseRatio(merged.aspect_ratio));
+    }
     this._update(true);
   }
 
@@ -94,11 +107,12 @@ class BottleStockCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 8;
+    return 6;
   }
 
   getGridOptions() {
-    return { columns: 'full', rows: 8 };
+    // No fixed rows: in a sections view the card's own shape sets its height.
+    return { columns: 'full' };
   }
 
   connectedCallback() {
@@ -514,13 +528,21 @@ class BottleStockCard extends HTMLElement {
   }
 }
 
+// "3:2", "3/2" or "1.5" -> 1.5; null when unusable.
+function _parseRatio(value) {
+  const text = String(value ?? '').trim();
+  const parts = text.split(/[:/x]/i).map((part) => Number(part.trim()));
+  const ratio = parts.length === 2 ? parts[0] / parts[1] : parts.length === 1 ? parts[0] : NaN;
+  return Number.isFinite(ratio) && ratio > 0.2 && ratio < 10 ? ratio : null;
+}
+
 const STYLES = `
   :host { display: block; }
   ha-card {
     display: block;
     position: relative;
     box-sizing: border-box;
-    min-height: 160px;
+    min-height: 120px;
     padding: ${GAP_PX}px;
     overflow: hidden;
     user-select: none;
@@ -548,8 +570,8 @@ const STYLES = `
     flex-direction: column;
     align-items: center;
     justify-content: space-evenly;
-    gap: 2cqh;
-    padding: 4cqmin 5cqmin;
+    gap: 2px;
+    padding: 4px 6px;
     border: none;
     border-radius: 12px;
     font: inherit;

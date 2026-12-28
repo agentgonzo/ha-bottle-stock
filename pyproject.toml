@@ -1,6 +1,6 @@
 [project]
 name = "ha-bottle-stock"
-version = "0.1.0"
+version = "0.1.1"
 description = "Home Assistant bottle stock tracker for Grainfather beers"
 requires-python = ">=3.13"
 
