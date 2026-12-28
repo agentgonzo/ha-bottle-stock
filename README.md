@@ -11,13 +11,15 @@ and doesn't change it.
 
 - The integration watches Grainfather's **Batch Number** sensors (the ones with
   `grainfather_entity_type: brew_session`).
-- When a brew session moves to **Serving**, it adds a beer with its own device
-  and a `number.<beer>_bottles` entity, starting at 40 bottles. You can change
+- When a brew session moves to **Conditioning** or **Serving** (the beer is in
+  bottles), it adds a beer with its own device and a `number.<beer>_bottles`
+  entity, starting at 40 bottles. You can change
   the starting count under **Settings > Devices & services > Bottle Stock >
   Configure**.
-- Beers already on serve when you install it are picked up straight away.
-- When a beer leaves Serving, it comes off the card but keeps its count. If it
-  goes back to Serving, the count carries on where it was.
+- Beers already conditioning or on serve when you install it are picked up
+  straight away.
+- When a beer moves on (for example to Completed), it comes off the card but
+  keeps its count. If it comes back, the count carries on where it was.
 - To stop tracking a beer, delete its device from the Bottle Stock integration
   page.
 
@@ -30,6 +32,11 @@ type: custom:bottle-stock-card
 ```
 
 The integration loads the card for you, so you don't need to add a resource.
+
+Each tile shows the beer name with its ABV in brackets, in the beer's bottle
+cap color, and the bottles left. Set the cap color with the brew session's
+**Cap color** select in the Grainfather integration; without one the name is
+white. Conditioning beers have a dashed outline.
 
 - **Tap** a tile to take a bottle. The tile flashes green. A tile at 0 flashes
   red and stays at 0.
@@ -78,9 +85,11 @@ data:
 
 ## Entity attributes
 
-Each `number.*_bottles` entity has `beer_name`, `batch_number`,
-`brew_session_id`, `status` (the last Grainfather status), `serving`,
-`source_entity_id` and `default_stock`.
+Each `number.*_bottles` entity has `beer_name`, `abv`, `cap_color`,
+`cap_color_hex`, `batch_number`, `brew_session_id`, `status` (the last
+Grainfather status), `active` (conditioning or serving), `serving`,
+`source_entity_id` and `default_stock`. The ABV comes from Grainfather's ABV
+sensor and the cap color from its Batch Number sensor.
 
 ## Installation
 

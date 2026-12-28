@@ -160,7 +160,7 @@ class BottleStockCard extends HTMLElement {
       <style>${STYLES}</style>
       <ha-card>
         <div class="grid" part="grid"></div>
-        <div class="empty-state" hidden>No beers on serve</div>
+        <div class="empty-state" hidden>No beers conditioning or on serve</div>
         <div class="backdrop" hidden>
           <div class="dialog" role="dialog" aria-modal="true">
             <div class="d-title"></div>
@@ -219,7 +219,10 @@ class BottleStockCard extends HTMLElement {
     for (const [entityId, stateObj] of Object.entries(states)) {
       if (!entityId.startsWith('number.')) continue;
       const attrs = stateObj.attributes || {};
-      if (attrs.bottle_stock_entity_type !== 'beer' || attrs.serving !== true) continue;
+      if (attrs.bottle_stock_entity_type !== 'beer') continue;
+      // "active": conditioning or serving. Older versions only had "serving".
+      const active = attrs.active !== undefined ? attrs.active === true : attrs.serving === true;
+      if (!active) continue;
       const stock = Number.parseInt(stateObj.state, 10);
       if (!Number.isFinite(stock)) continue;
       const count = this._displayCount(entityId, stock);
@@ -228,6 +231,9 @@ class BottleStockCard extends HTMLElement {
         entityId,
         count,
         name: attrs.beer_name || attrs.friendly_name || entityId,
+        abv: Number.parseFloat(attrs.abv),
+        capColor: attrs.cap_color_hex || '',
+        conditioning: attrs.status === 'conditioning',
         batch: Number.parseInt(attrs.batch_number, 10),
         defaultStock: Number.parseInt(attrs.default_stock, 10) || 40,
       });
@@ -290,6 +296,11 @@ class BottleStockCard extends HTMLElement {
         tile.dataset.entity = beer.entityId;
         const name = document.createElement('span');
         name.className = 'name';
+        const beerName = document.createElement('span');
+        beerName.className = 'beer';
+        const abv = document.createElement('span');
+        abv.className = 'abv';
+        name.append(beerName, abv);
         const count = document.createElement('span');
         count.className = 'count';
         tile.append(name, count);
@@ -305,12 +316,20 @@ class BottleStockCard extends HTMLElement {
   _paintTile(tile, beer) {
     const name = tile.firstChild;
     const count = tile.lastChild;
-    if (name.textContent !== beer.name) name.textContent = beer.name;
+    const [beerName, abv] = name.children;
+    const abvText = Number.isFinite(beer.abv) ? `(${beer.abv.toFixed(1)}%)` : '';
+    const label = abvText ? `${beer.name} ${abvText}` : beer.name;
+    if (beerName.textContent !== beer.name) beerName.textContent = beer.name;
+    if (abv.textContent !== abvText) abv.textContent = abvText;
+    abv.hidden = !abvText;
+    const nameStyle = _capColorStyle(beer.capColor);
+    if (name.getAttribute('style') !== nameStyle) name.setAttribute('style', nameStyle);
+    tile.classList.toggle('conditioning', beer.conditioning);
     const text = String(beer.count);
     if (count.textContent !== text) count.textContent = text;
     tile.classList.toggle('low', beer.count > 0 && beer.count <= this._config.low_stock);
     tile.classList.toggle('out', beer.count <= 0);
-    tile.setAttribute('aria-label', `${beer.name}: ${beer.count} bottles. Tap to take one, hold for more.`);
+    tile.setAttribute('aria-label', `${label}: ${beer.count} bottles${beer.conditioning ? ', conditioning' : ''}. Tap to take one, hold for more.`);
     tile._beer = beer;
   }
 
@@ -553,6 +572,20 @@ class BottleStockCard extends HTMLElement {
   }
 }
 
+const DEFAULT_NAME_COLOR = '#ffffff';
+
+// The name takes the bottle cap color set in Grainfather (white when none is
+// set). Very dark caps (black, brown) get a light glow so they stay readable.
+function _capColorStyle(hex) {
+  const color = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex : DEFAULT_NAME_COLOR;
+  const r = parseInt(color.slice(1, 3), 16) / 255;
+  const g = parseInt(color.slice(3, 5), 16) / 255;
+  const b = parseInt(color.slice(5, 7), 16) / 255;
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const glow = luminance < 0.25 ? ' text-shadow: 0 0 3px rgba(255, 255, 255, 0.85);' : '';
+  return `color: ${color};${glow}`;
+}
+
 // "3:2", "3/2" or "1.5" -> 1.5; null when unusable.
 function _parseRatio(value) {
   const text = String(value ?? '').trim();
@@ -607,6 +640,7 @@ const STYLES = `
     -webkit-tap-highlight-color: transparent;
     transition: transform 120ms ease, background-color 200ms ease;
   }
+  .tile.conditioning { outline: 2px dashed rgba(255, 255, 255, 0.35); outline-offset: -4px; }
   .tile:focus-visible { outline: 3px solid var(--primary-color); outline-offset: -3px; }
   .tile.pressing { transform: scale(0.96); }
   .name {
@@ -615,12 +649,20 @@ const STYLES = `
     font-weight: 500;
     line-height: 1.1;
     text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  /* A long name is cut at two lines; the ABV below it always shows. */
+  .beer {
+    max-width: 100%;
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow-wrap: anywhere;
   }
+  .abv { white-space: nowrap; }
   .count {
     font-size: clamp(20px, min(48cqh, 40cqw), 260px);
     font-weight: 700;

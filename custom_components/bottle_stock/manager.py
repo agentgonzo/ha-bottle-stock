@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -27,6 +28,7 @@ from .const import (
     SOURCE_ENTITY_TYPE_ATTR,
     STORAGE_KEY,
     STORAGE_VERSION,
+    TRACKED_STATUSES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,15 +45,22 @@ class Beer:
     batch_number: int | None = None
     source_entity_id: str | None = None
     last_status: str | None = None
+    abv: float | None = None
+    cap_color: str | None = None
+    cap_color_hex: str | None = None
     created_at: str = field(default_factory=lambda: dt_util.utcnow().isoformat())
-    # Runtime only: true while the source sensor currently reports "serving".
-    # Not persisted, so a beer moved on while Home Assistant was down does not
-    # linger on the card.
-    serving: bool = field(default=False, compare=False)
+    # Runtime only: true while the source sensor reports conditioning or
+    # serving. Not persisted, so a beer moved on while Home Assistant was down
+    # does not linger on the card.
+    active: bool = field(default=False, compare=False)
+
+    @property
+    def serving(self) -> bool:
+        return self.active and self.last_status == SERVING_STATUS
 
     def to_store(self) -> dict[str, Any]:
         data = asdict(self)
-        data.pop("serving")
+        data.pop("active")
         return data
 
 
@@ -64,6 +73,38 @@ class SourceBeer:
     status: str
     batch_number: int | None
     entity_id: str
+    cap_color: str | None = None
+    cap_color_hex: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.status in TRACKED_STATUSES
+
+    @property
+    def abv_entity_id(self) -> str | None:
+        """Grainfather's ABV sensor for the same brew session."""
+        if not self.entity_id.endswith(_BATCH_NUMBER_SUFFIX):
+            return None
+        return self.entity_id[: -len(_BATCH_NUMBER_SUFFIX)] + "_abv"
+
+
+_BATCH_NUMBER_SUFFIX = "_batch_number"
+_BATCH_NUMBER_IN_NAME = re.compile(r"\s*#\d+\b")
+
+
+def clean_name(name: str) -> str:
+    """Drop "#12"-style batch numbers from a beer name, as the On Tap card does."""
+    stripped = re.sub(r"\s{2,}", " ", _BATCH_NUMBER_IN_NAME.sub("", name)).strip()
+    return stripped or name
+
+
+def parse_abv(state: State | None) -> float | None:
+    if state is None:
+        return None
+    try:
+        return round(float(state.state), 1)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_source_state(state: State | None) -> SourceBeer | None:
@@ -83,27 +124,31 @@ def parse_source_state(state: State | None) -> SourceBeer | None:
         batch_number = None
     if batch_number == 0:
         batch_number = None
-    name = str(attrs.get("session_name") or attrs.get("recipe_name") or "").strip() or (
-        f"Batch {batch_number}" if batch_number else f"Beer {session_id}"
-    )
+    name = clean_name(
+        str(attrs.get("session_name") or attrs.get("recipe_name") or "").strip()
+    ) or (f"Batch {batch_number}" if batch_number else f"Beer {session_id}")
+    cap_color = attrs.get("cap_color") or None
+    cap_color_hex = attrs.get("cap_color_hex") or None
     return SourceBeer(
         key=str(session_id),
         name=name,
         status=str(attrs.get("status") or "").lower(),
         batch_number=batch_number,
         entity_id=state.entity_id,
+        cap_color=str(cap_color) if cap_color else None,
+        cap_color_hex=str(cap_color_hex) if cap_color_hex else None,
     )
 
 
 class BottleStockManager:
-    """Owns the beer list, persists it, and listens for beers going on serve."""
+    """Owns the beer list, persists it, and listens for beers being bottled."""
 
     def __init__(self, hass: HomeAssistant, default_stock: int) -> None:
         self.hass = hass
         self.default_stock = default_stock
         self.beers: dict[str, Beer] = {}
-        # Beers whose device the user deleted while serving. They are not
-        # re-created until the source leaves "serving" and comes back.
+        # Beers whose device the user deleted while tracked. They are not
+        # re-created until the source leaves conditioning/serving and returns.
         self._dismissed: set[str] = set()
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._unsub: Any = None
@@ -121,7 +166,7 @@ class BottleStockManager:
 
     @callback
     def async_start(self) -> None:
-        """Listen for source changes and pick up beers already serving."""
+        """Listen for source changes and pick up beers already bottled."""
         self._unsub = self.hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._async_state_changed
         )
@@ -136,30 +181,50 @@ class BottleStockManager:
 
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
         new_state = event.data["new_state"]
         if new_state is None:
-            self._async_source_removed(event.data["entity_id"])
+            self._async_source_removed(entity_id)
+            return
+        if entity_id.endswith("_abv"):
+            self._async_abv_changed(entity_id, new_state)
             return
         self._async_apply_source(parse_source_state(new_state))
+
+    @callback
+    def _async_abv_changed(self, entity_id: str, state: State) -> None:
+        for beer in self.beers.values():
+            source = beer.source_entity_id or ""
+            if not source.endswith(_BATCH_NUMBER_SUFFIX):
+                continue
+            if source[: -len(_BATCH_NUMBER_SUFFIX)] + "_abv" != entity_id:
+                continue
+            abv = parse_abv(state)
+            if abv is not None and abv != beer.abv:
+                beer.abv = abv
+                self._schedule_save()
+                self._notify(beer)
 
     @callback
     def _async_source_removed(self, entity_id: str) -> None:
         # Grainfather drops a session's entities when it stops reporting it,
         # e.g. after it is completed. Take the beer off the card but keep it.
         for beer in self.beers.values():
-            if beer.source_entity_id == entity_id and beer.serving:
-                beer.serving = False
+            if beer.source_entity_id == entity_id and beer.active:
+                beer.active = False
                 self._notify(beer)
 
     @callback
     def _async_apply_source(self, source: SourceBeer | None) -> None:
         if source is None:
             return
-        serving = source.status == SERVING_STATUS
+        active = source.active
         beer = self.beers.get(source.key)
+        abv_entity_id = source.abv_entity_id
+        abv = parse_abv(self.hass.states.get(abv_entity_id)) if abv_entity_id else None
 
         if beer is None:
-            if not serving:
+            if not active:
                 self._dismissed.discard(source.key)
                 return
             if source.key in self._dismissed:
@@ -171,7 +236,10 @@ class BottleStockManager:
                 batch_number=source.batch_number,
                 source_entity_id=source.entity_id,
                 last_status=source.status,
-                serving=True,
+                abv=abv,
+                cap_color=source.cap_color,
+                cap_color_hex=source.cap_color_hex,
+                active=True,
             )
             self.beers[beer.key] = beer
             self._schedule_save()
@@ -184,15 +252,22 @@ class BottleStockManager:
             or beer.batch_number != source.batch_number
             or beer.source_entity_id != source.entity_id
             or beer.last_status != source.status
+            or beer.cap_color != source.cap_color
+            or beer.cap_color_hex != source.cap_color_hex
+            or (abv is not None and beer.abv != abv)
         )
         if changed:
             beer.name = source.name
             beer.batch_number = source.batch_number
             beer.source_entity_id = source.entity_id
             beer.last_status = source.status
+            beer.cap_color = source.cap_color
+            beer.cap_color_hex = source.cap_color_hex
+            if abv is not None:
+                beer.abv = abv
             self._schedule_save()
-        if changed or beer.serving != serving:
-            beer.serving = serving
+        if changed or beer.active != active:
+            beer.active = active
             self._notify(beer)
 
     @callback
@@ -214,7 +289,7 @@ class BottleStockManager:
         beer = self.beers.pop(key, None)
         if beer is None:
             return
-        if beer.serving:
+        if beer.active:
             self._dismissed.add(key)
         self._schedule_save()
 

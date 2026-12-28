@@ -12,7 +12,15 @@ from custom_components.bottle_stock.const import CONF_DEFAULT_STOCK, DOMAIN
 SOURCE = "sensor.grainfather_pale_ale_batch_number"
 
 
-def _set_source(hass, status, session_id=101, name="Pale Ale", batch=12, entity=SOURCE):
+def _set_source(
+    hass,
+    status,
+    session_id=101,
+    name="Pale Ale",
+    batch=12,
+    entity=SOURCE,
+    **extra,
+):
     hass.states.async_set(
         entity,
         str(batch),
@@ -22,6 +30,7 @@ def _set_source(hass, status, session_id=101, name="Pale Ale", batch=12, entity=
             "batch_number": batch,
             "session_name": name,
             "status": status,
+            **extra,
         },
     )
 
@@ -44,7 +53,7 @@ def _bottle_entity(hass, session_id=101):
 
 
 async def test_beer_moved_to_serving_gets_default_stock(hass: HomeAssistant):
-    _set_source(hass, "conditioning")
+    _set_source(hass, "fermenting")
     await _setup(hass)
     assert _bottle_entity(hass) is None
 
@@ -247,3 +256,58 @@ async def test_config_and_options_flow(hass: HomeAssistant):
         DOMAIN, context={"source": "user"}
     )
     assert result["type"] is FlowResultType.ABORT
+
+
+async def test_conditioning_beer_is_tracked_and_shown(hass: HomeAssistant):
+    await _setup(hass)
+    _set_source(hass, "conditioning")
+    await hass.async_block_till_done()
+    state = hass.states.get(_bottle_entity(hass))
+    assert state.state == "40"
+    assert state.attributes["active"] is True
+    assert state.attributes["serving"] is False
+
+    _set_source(hass, "serving")
+    await hass.async_block_till_done()
+    state = hass.states.get(_bottle_entity(hass))
+    assert state.attributes["active"] is True
+    assert state.attributes["serving"] is True
+
+    _set_source(hass, "completed")
+    await hass.async_block_till_done()
+    assert hass.states.get(_bottle_entity(hass)).attributes["active"] is False
+
+
+async def test_batch_number_is_stripped_from_name(hass: HomeAssistant):
+    _set_source(hass, "serving", name="Pale Ale #12")
+    await _setup(hass)
+    assert hass.states.get(_bottle_entity(hass)).attributes["beer_name"] == "Pale Ale"
+
+
+async def test_abv_comes_from_grainfather_abv_sensor(hass: HomeAssistant):
+    hass.states.async_set("sensor.grainfather_pale_ale_abv", "5.24")
+    _set_source(hass, "serving")
+    await _setup(hass)
+    entity_id = _bottle_entity(hass)
+    assert hass.states.get(entity_id).attributes["abv"] == 5.2
+
+    hass.states.async_set("sensor.grainfather_pale_ale_abv", "5.6")
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes["abv"] == 5.6
+
+    hass.states.async_set("sensor.grainfather_pale_ale_abv", "unknown")
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes["abv"] == 5.6
+
+
+async def test_cap_color_follows_grainfather(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass)
+    entity_id = _bottle_entity(hass)
+    assert hass.states.get(entity_id).attributes["cap_color_hex"] is None
+
+    _set_source(hass, "serving", cap_color="red", cap_color_hex="#e53935")
+    await hass.async_block_till_done()
+    attrs = hass.states.get(entity_id).attributes
+    assert attrs["cap_color"] == "red"
+    assert attrs["cap_color_hex"] == "#e53935"

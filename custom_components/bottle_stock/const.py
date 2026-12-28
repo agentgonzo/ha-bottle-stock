@@ -13,6 +13,9 @@ MAX_STOCK = 9999
 SOURCE_ENTITY_TYPE_ATTR = "grainfather_entity_type"
 SOURCE_ENTITY_TYPE = "brew_session"
 SERVING_STATUS = "serving"
+CONDITIONING_STATUS = "conditioning"
+# Bottled beers: tracked (and shown on the card) in these statuses.
+TRACKED_STATUSES = frozenset({CONDITIONING_STATUS, SERVING_STATUS})
 
 # Marks our number entities so the card can find them.
 ENTITY_TYPE_ATTR = "bottle_stock_entity_type"
