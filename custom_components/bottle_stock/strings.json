@@ -1,0 +1,51 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Bottle Stock is already set up."
+    },
+    "step": {
+      "user": {
+        "title": "Bottle Stock",
+        "description": "Counts the bottles left of each Grainfather beer. A beer is added when its brew session moves to Serving.",
+        "data": {
+          "default_stock": "Bottles per new beer"
+        },
+        "data_description": {
+          "default_stock": "Starting bottle count when a beer moves to Serving."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bottle Stock",
+        "data": {
+          "default_stock": "Bottles per new beer"
+        },
+        "data_description": {
+          "default_stock": "Starting bottle count when a beer moves to Serving. Beers already tracked keep their count."
+        }
+      }
+    }
+  },
+  "entity": {
+    "number": {
+      "bottles": {
+        "name": "Bottles"
+      }
+    }
+  },
+  "services": {
+    "adjust": {
+      "name": "Adjust bottles",
+      "description": "Add or remove bottles from a beer's stock. The count never goes below 0.",
+      "fields": {
+        "amount": {
+          "name": "Amount",
+          "description": "Bottles to add (positive) or remove (negative)."
+        }
+      }
+    }
+  }
+}

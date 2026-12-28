@@ -1,0 +1,107 @@
+# Bottle Stock
+
+A Home Assistant integration and card that count the bottles left of each
+beer you have on serve. It works alongside the
+[Grainfather integration](https://github.com/fidley/grainfather_integration)
+and doesn't change it.
+
+![Bottle Stock card on a 480×320 screen](docs/card.jpg)
+
+## How it works
+
+- The integration watches Grainfather's **Batch Number** sensors (the ones with
+  `grainfather_entity_type: brew_session`).
+- When a brew session moves to **Serving**, it adds a beer with its own device
+  and a `number.<beer>_bottles` entity, starting at 40 bottles. You can change
+  the starting count under **Settings > Devices & services > Bottle Stock >
+  Configure**.
+- Beers already on serve when you install it are picked up straight away.
+- When a beer leaves Serving, it comes off the card but keeps its count. If it
+  goes back to Serving, the count carries on where it was.
+- To stop tracking a beer, delete its device from the Bottle Stock integration
+  page.
+
+Counts are stored by the integration, so they survive restarts.
+
+## Card
+
+```yaml
+type: custom:bottle-stock-card
+```
+
+The integration loads the card for you, so you don't need to add a resource.
+
+- **Tap** a tile to take a bottle. The tile flashes green. A tile at 0 flashes
+  red and stays at 0.
+- **Hold** a tile for the menu:
+  - **Add one back**, for a mistap.
+  - **− / +** and **Set to N**, to set the count. Hold − or + to step quickly.
+  - **Full**, to reset to the starting count.
+
+The grid picks the column count that gives the biggest tiles for the screen,
+and a short last row stretches to fill the width.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `low_stock` | `6` | The count turns amber at or below this. |
+| `show_empty` | `true` | Show beers with 0 bottles left (dimmed). |
+| `sort` | `batch` | `batch`, `name` or `stock` (most first). |
+| `columns` | `0` | Fixed column count; `0` picks automatically. |
+| `height` | fills the screen | Any CSS height. |
+
+### On a small display
+
+For a 3-inch kiosk screen, put the card alone in a **Panel** view. By default
+the card fills the screen below the dashboard header. If you hide the header
+(for example with kiosk-mode), set `height: 100dvh`:
+
+```yaml
+views:
+  - title: Bottles
+    type: panel
+    cards:
+      - type: custom:bottle-stock-card
+        height: 100dvh
+```
+
+## Actions
+
+- `bottle_stock.adjust` adds or removes bottles: `amount: -1` takes one. The
+  count never goes below 0.
+- `number.set_value` sets the count.
+
+```yaml
+action: bottle_stock.adjust
+target:
+  entity_id: number.pale_ale_bottles
+data:
+  amount: -6
+```
+
+## Entity attributes
+
+Each `number.*_bottles` entity has `beer_name`, `batch_number`,
+`brew_session_id`, `status` (the last Grainfather status), `serving`,
+`source_entity_id` and `default_stock`.
+
+## Installation
+
+### HACS
+
+Add this repository as a custom repository of type **Integration**, install
+**Bottle Stock**, restart Home Assistant, then add the integration from
+**Settings > Devices & services**.
+
+### Manual
+
+Copy `custom_components/bottle_stock` into your Home Assistant
+`custom_components` folder, restart, then add the integration.
+
+## Development
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/pip install "pytest-homeassistant-custom-component==0.13.316" ruff
+.venv/bin/ruff check .
+.venv/bin/pytest
+```

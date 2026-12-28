@@ -1,0 +1,15 @@
+{
+  "domain": "bottle_stock",
+  "name": "Bottle Stock",
+  "after_dependencies": ["grainfather"],
+  "codeowners": ["@agentgonzo"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http"],
+  "documentation": "https://github.com/agentgonzo/ha-bottle-stock#readme",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/agentgonzo/ha-bottle-stock/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

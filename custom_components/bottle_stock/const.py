@@ -1,0 +1,31 @@
+"""Constants for Bottle Stock."""
+
+from __future__ import annotations
+
+DOMAIN = "bottle_stock"
+PLATFORMS = ["number"]
+
+CONF_DEFAULT_STOCK = "default_stock"
+DEFAULT_STOCK = 40
+MAX_STOCK = 9999
+
+# Attribute values the Grainfather integration puts on its Batch Number sensor.
+SOURCE_ENTITY_TYPE_ATTR = "grainfather_entity_type"
+SOURCE_ENTITY_TYPE = "brew_session"
+SERVING_STATUS = "serving"
+
+# Marks our number entities so the card can find them.
+ENTITY_TYPE_ATTR = "bottle_stock_entity_type"
+ENTITY_TYPE = "beer"
+
+SERVICE_ADJUST = "adjust"
+ATTR_AMOUNT = "amount"
+
+SIGNAL_BEER_ADDED = f"{DOMAIN}_beer_added"
+SIGNAL_BEER_UPDATED = f"{DOMAIN}_beer_updated_{{}}"
+
+STORAGE_KEY = DOMAIN
+STORAGE_VERSION = 1
+
+CARD_FILENAME = "bottle-stock-card.js"
+CARD_URL_BASE = f"/{DOMAIN}"

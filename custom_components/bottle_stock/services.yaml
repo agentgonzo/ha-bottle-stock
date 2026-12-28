@@ -1,0 +1,15 @@
+adjust:
+  target:
+    entity:
+      integration: bottle_stock
+      domain: number
+  fields:
+    amount:
+      required: true
+      example: -1
+      selector:
+        number:
+          min: -9999
+          max: 9999
+          step: 1
+          mode: box

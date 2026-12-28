@@ -1,0 +1,249 @@
+import asyncio
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.bottle_stock.const import CONF_DEFAULT_STOCK, DOMAIN
+
+SOURCE = "sensor.grainfather_pale_ale_batch_number"
+
+
+def _set_source(hass, status, session_id=101, name="Pale Ale", batch=12, entity=SOURCE):
+    hass.states.async_set(
+        entity,
+        str(batch),
+        {
+            "grainfather_entity_type": "brew_session",
+            "brew_session_id": session_id,
+            "batch_number": batch,
+            "session_name": name,
+            "status": status,
+        },
+    )
+
+
+async def _setup(hass, default_stock=40, options=None):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_DEFAULT_STOCK: default_stock},
+        options=options or {},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def _bottle_entity(hass, session_id=101):
+    registry = er.async_get(hass)
+    return registry.async_get_entity_id("number", DOMAIN, f"beer_{session_id}")
+
+
+async def test_beer_moved_to_serving_gets_default_stock(hass: HomeAssistant):
+    _set_source(hass, "conditioning")
+    await _setup(hass)
+    assert _bottle_entity(hass) is None
+
+    _set_source(hass, "serving")
+    await hass.async_block_till_done()
+
+    entity_id = _bottle_entity(hass)
+    assert entity_id == "number.pale_ale_bottles"
+    state = hass.states.get(entity_id)
+    assert state.state == "40"
+    assert state.attributes["bottle_stock_entity_type"] == "beer"
+    assert state.attributes["serving"] is True
+    assert state.attributes["beer_name"] == "Pale Ale"
+    assert state.attributes["batch_number"] == 12
+
+
+async def test_beer_already_serving_at_startup_is_tracked(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass, default_stock=24)
+    assert hass.states.get(_bottle_entity(hass)).state == "24"
+
+
+async def test_options_default_stock_wins(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass, default_stock=24, options={CONF_DEFAULT_STOCK: 12})
+    assert hass.states.get(_bottle_entity(hass)).state == "12"
+
+
+async def test_other_sensors_are_ignored(hass: HomeAssistant):
+    hass.states.async_set("sensor.other", "1", {"status": "serving"})
+    hass.states.async_set(
+        "sensor.grainfather_pale_ale_style",
+        "IPA",
+        {"grainfather_entity_type": "something_else", "status": "serving"},
+    )
+    await _setup(hass)
+    assert (
+        er.async_entries_for_config_entry(
+            er.async_get(hass), hass.config_entries.async_entries(DOMAIN)[0].entry_id
+        )
+        == []
+    )
+
+
+async def test_adjust_and_set(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass)
+    entity_id = _bottle_entity(hass)
+
+    for _ in range(3):
+        await hass.services.async_call(
+            DOMAIN, "adjust", {"entity_id": entity_id, "amount": -1}, blocking=True
+        )
+    assert hass.states.get(entity_id).state == "37"
+
+    await hass.services.async_call(
+        DOMAIN, "adjust", {"entity_id": entity_id, "amount": 1}, blocking=True
+    )
+    assert hass.states.get(entity_id).state == "38"
+
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": entity_id, "value": 2}, blocking=True
+    )
+    await hass.services.async_call(
+        DOMAIN, "adjust", {"entity_id": entity_id, "amount": -5}, blocking=True
+    )
+    assert hass.states.get(entity_id).state == "0"
+
+
+async def test_leaving_serving_keeps_stock_and_returning_does_not_reset(
+    hass: HomeAssistant,
+):
+    _set_source(hass, "serving")
+    await _setup(hass)
+    entity_id = _bottle_entity(hass)
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": entity_id, "value": 7}, blocking=True
+    )
+
+    _set_source(hass, "completed")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.attributes["serving"] is False
+    assert state.attributes["status"] == "completed"
+    assert state.state == "7"
+
+    _set_source(hass, "serving")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.attributes["serving"] is True
+    assert state.state == "7"
+
+
+async def test_source_removed_takes_beer_off_serve(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass)
+    entity_id = _bottle_entity(hass)
+
+    hass.states.async_remove(SOURCE)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes["serving"] is False
+
+
+async def test_stock_survives_restart_and_serving_waits_for_source(
+    hass: HomeAssistant, hass_storage
+):
+    _set_source(hass, "serving")
+    entry = await _setup(hass)
+    entity_id = _bottle_entity(hass)
+    await hass.services.async_call(
+        DOMAIN, "adjust", {"entity_id": entity_id, "amount": -10}, blocking=True
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass_storage[DOMAIN]["data"]["beers"][0]["stock"] == 30
+
+    hass.states.async_remove(SOURCE)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "30"
+    assert state.attributes["serving"] is False
+
+    _set_source(hass, "serving")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "30"
+    assert state.attributes["serving"] is True
+
+
+async def test_stock_changes_are_saved(hass: HomeAssistant, hass_storage, monkeypatch):
+    monkeypatch.setattr("custom_components.bottle_stock.manager._SAVE_DELAY", 0)
+    _set_source(hass, "serving")
+    await _setup(hass)
+    await hass.services.async_call(
+        DOMAIN,
+        "adjust",
+        {"entity_id": _bottle_entity(hass), "amount": -1},
+        blocking=True,
+    )
+    await asyncio.sleep(0.05)
+    await hass.async_block_till_done()
+    assert hass_storage[DOMAIN]["data"]["beers"][0]["stock"] == 39
+
+
+async def test_deleting_device_is_not_undone_while_serving(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    entry = await _setup(hass)
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "101")})
+    assert device is not None
+
+    from custom_components.bottle_stock import async_remove_config_entry_device
+
+    assert await async_remove_config_entry_device(hass, entry, device)
+    dr.async_get(hass).async_remove_device(device.id)
+    await hass.async_block_till_done()
+
+    _set_source(hass, "serving", name="Pale Ale v2")
+    await hass.async_block_till_done()
+    assert "101" not in entry.runtime_data.beers
+
+    # Off serve and back again: it's a new pour, so track it again.
+    _set_source(hass, "completed")
+    _set_source(hass, "serving")
+    await hass.async_block_till_done()
+    assert entry.runtime_data.beers["101"].stock == 40
+
+
+async def test_name_change_follows_source(hass: HomeAssistant):
+    _set_source(hass, "serving")
+    await _setup(hass)
+    _set_source(hass, "serving", name="Hazy Pale")
+    await hass.async_block_till_done()
+    assert hass.states.get(_bottle_entity(hass)).attributes["beer_name"] == "Hazy Pale"
+
+
+async def test_config_and_options_flow(hass: HomeAssistant):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEFAULT_STOCK: 30}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_DEFAULT_STOCK: 30}
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert entry.state is ConfigEntryState.LOADED
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_DEFAULT_STOCK: 20}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data.default_stock == 20
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    assert result["type"] is FlowResultType.ABORT
